@@ -88,11 +88,15 @@ pub fn update_portable_to_verified(
     update_file.cleanup();
     let old = result?;
 
-    // O packer novo apaga o .old só depois de extrair e abrir; se falhar, ele o restaura.
-    if let Err(e) = std::process::Command::new(&target)
-        .env(JRTECH_UPDATE_WAIT_PID_ENV_KEY, std::process::id().to_string())
-        .spawn()
-    {
+    // O ReplaceFileW precisa do arquivo fechado; reconfere o caminho final e mantém
+    // a cópia sem compartilhamento de escrita/exclusão até o Windows abrir a imagem.
+    let launch = open_verified_portable_exe(&target, expected_sha256).and_then(|_verified| {
+        std::process::Command::new(&target)
+            .env(JRTECH_UPDATE_WAIT_PID_ENV_KEY, std::process::id().to_string())
+            .spawn()
+            .map_err(Into::into)
+    });
+    if let Err(e) = launch {
         if let Err(restore_err) = restore_portable_exe(&target, &old) {
             bail!(
                 "falha ao abrir a versão nova {}: {}; {}",
@@ -179,23 +183,26 @@ fn replace_portable_exe(
 }
 
 fn sync_and_verify_staged(staged: &Path, expected_sha256: &str) -> ResultType<()> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
-
     std::fs::OpenOptions::new()
         .write(true)
         .open(staged)
         .and_then(|file| file.sync_all())
         .map_err(|e| anyhow!("falha ao gravar {} no disco: {}", staged.display(), e))?;
+    open_verified_portable_exe(staged, expected_sha256).map(|_| ())
+}
+
+fn open_verified_portable_exe(path: &Path, expected_sha256: &str) -> ResultType<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
     let mut file = std::fs::OpenOptions::new()
         .read(true)
-        // Sem FILE_SHARE_WRITE nem FILE_SHARE_DELETE: ninguém altera nem troca o arquivo
-        // enquanto o hash é calculado. Fechado antes do ReplaceFileW.
         .share_mode(FILE_SHARE_READ.0)
-        .open(staged)
-        .map_err(|e| anyhow!("falha ao abrir {}: {}", staged.display(), e))?;
+        .open(path)
+        .map_err(|e| anyhow!("falha ao abrir {}: {}", path.display(), e))?;
     crate::update_hash::verify_sha256_reader(&mut file, expected_sha256)
-        .map_err(|e| anyhow!("a cópia {} não confere: {:?}", staged.display(), e))
+        .map_err(|e| anyhow!("a cópia {} não confere: {:?}", path.display(), e))?;
+    Ok(file)
 }
 
 fn swap_portable_exe(target: &Path, staged: &Path, old: &Path) -> ResultType<()> {
