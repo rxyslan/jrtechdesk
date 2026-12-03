@@ -124,9 +124,13 @@ jobs:
             info="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}")"
             [ "$(jq -r .path <<<"$info")" = "$wf" ] || { echo "::error::build $id não é de $wf" >&2; return 1; }
             [ "$(jq -r .conclusion <<<"$info")" = "success" ] || { echo "::error::build $id não terminou com sucesso" >&2; return 1; }
+            # Os artefatos são consultados pelo ID da execução, sem filtro por tentativa.
+            # Um novo disparo recebe outro ID e não mistura artefatos e jobs de tentativas.
+            [ "$(jq -r .run_attempt <<<"$info")" = 1 ] \
+              || { echo "::error::build $id foi reexecutada; dispare uma nova build" >&2; return 1; }
             if [ "$testes" = sim ]; then
               # A build do Windows pode pular os testes (run-tests=false); a release não aceita.
-              gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs" --paginate \
+              gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/attempts/1/jobs" --paginate \
                 --jq '.jobs[].steps[] | select(.name == "Run the Rust tests") | .conclusion' > "testes-$id.txt"
               if ! grep -qx success "testes-$id.txt" || grep -qvx success "testes-$id.txt"; then
                 echo "::error::build $id não rodou os testes Rust com sucesso" >&2; return 1
@@ -189,6 +193,12 @@ jobs:
           get "$RUN_LINUX_SUPORTE"  "jrtechdesk-deb-x86_64-suporte-siin-jr${VERSAO_JR}"        '*.deb'     jrtechdesk-suporte.deb
           get "$RUN_LINUX_COMPLETO" "jrtechdesk-archlinux-x86_64-completo-siin-jr${VERSAO_JR}" '*.pkg.tar.zst' jrtechdesk-completo.pkg.tar.zst
           get "$RUN_LINUX_SUPORTE"  "jrtechdesk-archlinux-x86_64-suporte-siin-jr${VERSAO_JR}"  '*.pkg.tar.zst' jrtechdesk-suporte.pkg.tar.zst
+          # Detecta uma reexecução iniciada entre a validação e o download.
+          for id in "$RUN_WIN_COMPLETO" "$RUN_WIN_SUPORTE" "$RUN_LINUX_COMPLETO" "$RUN_LINUX_SUPORTE"; do
+            tentativa="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}" --jq .run_attempt)"
+            [ "$tentativa" = 1 ] \
+              || { echo "::error::build $id foi reexecutada durante o download; dispare uma nova build"; exit 1; }
+          done
           cd out
           read -ra pacotes <<<"$PACOTES"
           sha256sum -- "${pacotes[@]}" > SHA256SUMS.txt
@@ -283,8 +293,12 @@ jobs:
             [ "$(jq -r .path <<<"$info")" = "$wf" ] || { echo "::error::build $id não é de $wf"; exit 1; }
             [ "$(jq -r .conclusion <<<"$info")" = success ] || { echo "::error::build $id não terminou com sucesso"; exit 1; }
             [ "$(jq -r .head_sha <<<"$info")" = "$commit" ] || { echo "::error::build $id não é do commit $commit"; exit 1; }
+            # Os artefatos são consultados pelo ID da execução, sem filtro por tentativa.
+            # Um novo disparo recebe outro ID e não mistura artefatos e jobs de tentativas.
+            [ "$(jq -r .run_attempt <<<"$info")" = 1 ] \
+              || { echo "::error::build $id foi reexecutada; dispare uma nova build" >&2; return 1; }
             if [ "$testes" = sim ]; then
-              gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs" --paginate \
+              gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/attempts/1/jobs" --paginate \
                 --jq '.jobs[].steps[] | select(.name == "Run the Rust tests") | .conclusion' > "testes-$id.txt"
               if ! grep -qx success "testes-$id.txt" || grep -qvx success "testes-$id.txt"; then
                 echo "::error::build $id não rodou os testes Rust com sucesso"; exit 1
@@ -313,6 +327,12 @@ jobs:
           get "$ls_id" "jrtechdesk-deb-x86_64-suporte-siin-jr${VERSAO_JR}"        '*.deb'          jrtechdesk-suporte.deb
           get "$lc_id" "jrtechdesk-archlinux-x86_64-completo-siin-jr${VERSAO_JR}" '*.pkg.tar.zst'  jrtechdesk-completo.pkg.tar.zst
           get "$ls_id" "jrtechdesk-archlinux-x86_64-suporte-siin-jr${VERSAO_JR}"  '*.pkg.tar.zst'  jrtechdesk-suporte.pkg.tar.zst
+          # Detecta uma reexecução iniciada entre a validação e o download.
+          for id in "$wc_id" "$ws_id" "$lc_id" "$ls_id"; do
+            tentativa="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}" --jq .run_attempt)"
+            [ "$tentativa" = 1 ] \
+              || { echo "::error::build $id foi reexecutada durante o download; dispare uma nova build"; exit 1; }
+          done
           # O registro de auditoria que vai a público precisa dizer exatamente o que foi baixado.
           calculado='{}'
           for nome in aprovados/*; do
@@ -492,6 +512,7 @@ jobs:
           # Título e notas são regerados aqui (o texto do rascunho pode ter sido editado).
           VERSAO="$VERSAO" COMMIT="$COMMIT" envsubst '$VERSAO $COMMIT' <<<"$NOTAS_MODELO" > notes.md
           gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -f tag_name="$TAG" -f target_commitish="$COMMIT" \
             -f name="JrTechDesk ${VERSAO}" -F body=@notes.md \
             -F draft=false -F prerelease=false -f make_latest=true > /dev/null
           ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")"
