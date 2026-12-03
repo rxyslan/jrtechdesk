@@ -141,7 +141,21 @@ fn replace_portable_exe(
         std::fs::remove_file(&staged)
             .map_err(|e| anyhow!("falha ao apagar {}: {}", staged.display(), e))?;
     }
-    match std::fs::copy(new_exe, &staged) {
+    let mut staged_file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .map_err(|e| anyhow!("falha ao criar {}: {}", staged.display(), e))?;
+    let copied = (|| -> std::io::Result<u64> {
+        let mut source = std::fs::File::open(new_exe)?;
+        let copied = std::io::copy(&mut source, &mut staged_file)?;
+        if copied == expected_size {
+            staged_file.sync_all()?;
+        }
+        Ok(copied)
+    })();
+    drop(staged_file);
+    match copied {
         Ok(copied) if copied == expected_size => {}
         Ok(copied) => {
             allow_err!(std::fs::remove_file(&staged));
@@ -157,9 +171,8 @@ fn replace_portable_exe(
             bail!("falha ao gravar a versão nova em {}: {}", staged.display(), e);
         }
     }
-    // A cópia ao lado é a que vai ser executada: grava no disco e confere o SHA-256 de novo,
-    // com o arquivo aberto sem permitir escrita de outros processos.
-    if let Err(e) = sync_and_verify_staged(&staged, expected_sha256) {
+    // Confere o SHA-256 da cópia ao lado antes da troca, com a escrita bloqueada.
+    if let Err(e) = open_verified_portable_exe(&staged, expected_sha256) {
         allow_err!(std::fs::remove_file(&staged));
         return Err(e);
     }
@@ -182,24 +195,8 @@ fn replace_portable_exe(
     Ok(old)
 }
 
-fn sync_and_verify_staged(staged: &Path, expected_sha256: &str) -> ResultType<()> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(staged)
-        .and_then(|file| file.sync_all())
-        .map_err(|e| anyhow!("falha ao gravar {} no disco: {}", staged.display(), e))?;
-    open_verified_portable_exe(staged, expected_sha256).map(|_| ())
-}
-
 fn open_verified_portable_exe(path: &Path, expected_sha256: &str) -> ResultType<std::fs::File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
-
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ.0)
-        .open(path)
-        .map_err(|e| anyhow!("falha ao abrir {}: {}", path.display(), e))?;
+    let mut file = file::open_update_file_for_verification(path)?;
     crate::update_hash::verify_sha256_reader(&mut file, expected_sha256)
         .map_err(|e| anyhow!("a cópia {} não confere: {:?}", path.display(), e))?;
     Ok(file)

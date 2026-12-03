@@ -96,24 +96,26 @@ fn update_file_open_flags() -> u32 {
     FILE_FLAG_OPEN_REPARSE_POINT
 }
 
-fn open_update_file_for_verification(file: &str) -> ResultType<std::fs::File> {
+pub(super) fn open_update_file_for_verification(file: &Path) -> ResultType<std::fs::File> {
     let update_file = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(update_file_open_flags())
         .open(file)
-        .map_err(|err| anyhow!("Failed to lock update file {}: {}", file, err))?;
+        .map_err(|err| anyhow!("Failed to lock update file {}: {}", file.display(), err))?;
     let metadata = update_file
         .metadata()
-        .map_err(|err| anyhow!("Failed to read update file metadata {}: {}", file, err))?;
+        .map_err(|err| {
+            anyhow!("Failed to read update file metadata {}: {}", file.display(), err)
+        })?;
     if !metadata.is_file() || !is_update_file_attributes_trusted(metadata.file_attributes()) {
-        bail!("Refusing to verify untrusted update file: {}", file);
+        bail!("Refusing to verify untrusted update file: {}", file.display());
     }
     Ok(update_file)
 }
 
 fn copy_update_file_for_verification(file: &str) -> ResultType<PathBuf> {
-    let mut source_file = open_update_file_for_verification(file)?;
+    let mut source_file = open_update_file_for_verification(Path::new(file))?;
     for _ in 0..UPDATE_FILE_COPY_ATTEMPTS {
         let path = verified_update_file_path(file)?;
         let mut copy_file = match std::fs::OpenOptions::new()
@@ -161,7 +163,7 @@ pub fn copy_and_verify_update_file_sha256(
         bail!("Invalid update file path: {}", path.display());
     };
 
-    let mut read_file = match open_update_file_for_verification(&update_path) {
+    let mut read_file = match open_update_file_for_verification(&path) {
         Ok(file) => file,
         Err(err) => {
             remove_verified_update_file(&path);
