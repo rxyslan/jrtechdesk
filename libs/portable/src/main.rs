@@ -31,6 +31,28 @@ const JRTECH_UPDATE_WAIT_PID_ENV_KEY: &str = "JRTECH_UPDATE_WAIT_PID";
 #[cfg(windows)]
 const SET_FOREGROUND_WINDOW_ENV_KEY: &str = "SET_FOREGROUND_WINDOW";
 
+// Keep in sync with kJrTechStartupFailure in flutter/windows/runner/main.cpp.
+#[cfg(any(windows, test))]
+const JRTECH_STARTUP_FAILURE: u32 = 0x5253_000D;
+
+#[cfg(any(windows, test))]
+fn startup_exit_requires_rollback(code: u32) -> bool {
+    matches!(
+        code,
+        JRTECH_STARTUP_FAILURE
+            | 0xC000_0005 // STATUS_ACCESS_VIOLATION
+            | 0xC000_001D // STATUS_ILLEGAL_INSTRUCTION
+            | 0xC000_007B // STATUS_INVALID_IMAGE_FORMAT
+            | 0xC000_0094 // STATUS_INTEGER_DIVIDE_BY_ZERO
+            | 0xC000_00FD // STATUS_STACK_OVERFLOW
+            | 0xC000_0135 // STATUS_DLL_NOT_FOUND
+            | 0xC000_0139 // STATUS_ENTRYPOINT_NOT_FOUND
+            | 0xC000_0142 // STATUS_DLL_INIT_FAILED
+            | 0xC000_0409 // STATUS_STACK_BUFFER_OVERRUN
+            | 0xC000_0602 // STATUS_FAIL_FAST_EXCEPTION
+    )
+}
+
 // The extraction directory follows whatever executable the payload asks for, so a
 // custom client gets its own directory instead of sharing RustDesk's. Falls back to
 // APP_PREFIX when no package is injected, which keeps stock builds unchanged.
@@ -314,7 +336,7 @@ fn main() -> Result<(), String> {
     // JrTechDesk: aberto pela versão antiga depois de ela trocar o .exe (ver
     // src/platform/windows/verified_update.rs). Se ler o pacote, extrair ou abrir o app
     // falhar, a cópia anterior (.old) volta para o lugar. Ela só é apagada se o app ainda
-    // estiver rodando depois de alguns segundos. Se sair com erro nesse intervalo, restaura.
+    // estiver rodando depois de alguns segundos. Uma falha conhecida nesse intervalo restaura.
     #[cfg(windows)]
     let updating = std::env::var_os(JRTECH_UPDATE_WAIT_PID_ENV_KEY).is_some();
     #[cfg(windows)]
@@ -370,9 +392,15 @@ fn main() -> Result<(), String> {
         match child {
             Some(child) => match win::check_startup(child) {
                 Ok(None) => win::remove_previous_copy(),
-                Ok(Some(status)) if !status.success() => win::recover_failed_update(),
-                // Saída normal (por exemplo, outra janela aberta) ou estado desconhecido:
-                // mantém a cópia de recuperação para a próxima abertura.
+                Ok(Some(status))
+                    if status
+                        .code()
+                        .is_some_and(|code| startup_exit_requires_rollback(code as u32)) =>
+                {
+                    win::recover_failed_update();
+                }
+                // O runner também pode sair com código genérico quando outra janela já está
+                // aberta. Nesses casos ou se o estado for desconhecido, preserva o .old.
                 Ok(Some(_)) | Err(_) => {}
             },
             None => win::recover_failed_update(),
@@ -608,6 +636,16 @@ mod win {
 #[cfg(test)]
 mod meta_tests {
     use super::*;
+
+    #[test]
+    fn startup_exit_distinguishes_failure_from_normal_or_ambiguous_exit() {
+        for code in [JRTECH_STARTUP_FAILURE, 0xC000_0005, 0xC000_0135, 0xC000_0409] {
+            assert!(startup_exit_requires_rollback(code), "{code:#010x}");
+        }
+        for code in [0, 1, 1223, 0xC000_013A, 0x8007_04C7] {
+            assert!(!startup_exit_requires_rollback(code), "{code:#010x}");
+        }
+    }
 
     #[test]
     fn resolve_within_rejects_paths_that_escape() {

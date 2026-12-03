@@ -21,6 +21,9 @@ const std::vector<std::string> parameters_white_list = {"--install", "--cm"};
 
 const wchar_t* getWindowClassName();
 
+// Keep in sync with JRTECH_STARTUP_FAILURE in libs/portable/src/main.rs.
+constexpr int kJrTechStartupFailure = 0x5253000D;
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command)
 {
@@ -31,21 +34,21 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!hInstance)
   {
     std::cout << "Failed to load librustdesk.dll." << std::endl;
-    return EXIT_FAILURE;
+    return kJrTechStartupFailure;
   }
   FUNC_RUSTDESK_CORE_MAIN rustdesk_core_main =
       (FUNC_RUSTDESK_CORE_MAIN)GetProcAddress(hInstance, "rustdesk_core_main_args");
   if (!rustdesk_core_main)
   {
     std::cout << "Failed to get rustdesk_core_main." << std::endl;
-    return EXIT_FAILURE;
+    return kJrTechStartupFailure;
   }
   FUNC_RUSTDESK_FREE_ARGS free_c_args =
       (FUNC_RUSTDESK_FREE_ARGS)GetProcAddress(hInstance, "free_c_args");
   if (!free_c_args)
   {
     std::cout << "Failed to get free_c_args." << std::endl;
-    return EXIT_FAILURE;
+    return kJrTechStartupFailure;
   }
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
@@ -180,7 +183,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     window_title = app_name;
   }
   if (!window.CreateAndShow(window_title, origin, size, !is_cm_page)) {
-      return EXIT_FAILURE;
+      return kJrTechStartupFailure;
   }
   window.SetQuitOnClose(true);
 
