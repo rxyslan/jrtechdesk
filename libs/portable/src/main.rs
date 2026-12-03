@@ -314,7 +314,7 @@ fn main() -> Result<(), String> {
     // JrTechDesk: aberto pela versão antiga depois de ela trocar o .exe (ver
     // src/platform/windows/verified_update.rs). Se ler o pacote, extrair ou abrir o app
     // falhar, a cópia anterior (.old) volta para o lugar. Ela só é apagada se o app ainda
-    // estiver rodando depois de alguns segundos; se ele sair cedo, a cópia fica guardada.
+    // estiver rodando depois de alguns segundos. Se sair com erro nesse intervalo, restaura.
     #[cfg(windows)]
     let updating = std::env::var_os(JRTECH_UPDATE_WAIT_PID_ENV_KEY).is_some();
     #[cfg(windows)]
@@ -368,21 +368,14 @@ fn main() -> Result<(), String> {
     #[cfg(windows)]
     if updating {
         match child {
-            // Ainda rodando depois de alguns segundos: a versão nova subiu.
-            Some(child) => {
-                if win::app_still_running(child) {
-                    win::remove_previous_copy();
-                }
-                // Saiu cedo (por qualquer motivo, inclusive outra janela do JrTechDesk aberta)
-                // ou não deu para saber: a cópia anterior fica guardada ao lado, sem restaurar.
-            }
-            None => {
-                if win::restore_previous_copy(true) {
-                    std::process::exit(1);
-                }
-                win::show_error("A atualização do JrTechDesk não pôde terminar e a versão anterior não foi encontrada.\n\nBaixe o JrTechDesk de novo pelo site oficial.");
-                std::process::exit(1);
-            }
+            Some(child) => match win::check_startup(child) {
+                Ok(None) => win::remove_previous_copy(),
+                Ok(Some(status)) if !status.success() => win::recover_failed_update(),
+                // Saída normal (por exemplo, outra janela aberta) ou estado desconhecido:
+                // mantém a cópia de recuperação para a próxima abertura.
+                Ok(Some(_)) | Err(_) => {}
+            },
+            None => win::recover_failed_update(),
         }
     } else if !extracted {
         if !silent {
@@ -393,7 +386,7 @@ fn main() -> Result<(), String> {
         // Abriu normalmente e continua rodando: sobras de uma atualização anterior podem sair.
         // Só depois da mesma espera da atualização, para não perder a cópia anterior se esta
         // versão cair logo ao abrir.
-        if win::has_previous_copy() && win::app_still_running(child) {
+        if win::has_previous_copy() && matches!(win::check_startup(child), Ok(None)) {
             win::remove_previous_copy();
         }
     }
@@ -485,24 +478,32 @@ mod win {
         path.into()
     }
 
-    /// O app aberto pela versão nova continua rodando depois de alguns segundos? `false`
-    /// quando ele saiu (com qualquer código) ou quando não deu para consultar.
-    pub(super) fn app_still_running(mut child: std::process::Child) -> bool {
+    /// Retorna o status de saída, ou None se o app continuar rodando após a espera.
+    pub(super) fn check_startup(
+        mut child: std::process::Child,
+    ) -> std::io::Result<Option<std::process::ExitStatus>> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             match child.try_wait() {
-                Ok(None) if std::time::Instant::now() >= deadline => return true,
+                Ok(None) if std::time::Instant::now() >= deadline => return Ok(None),
                 Ok(None) => std::thread::sleep(std::time::Duration::from_millis(250)),
                 Ok(Some(status)) => {
                     eprintln!("new version exited early: {}", status);
-                    return false;
+                    return Ok(Some(status));
                 }
                 Err(e) => {
                     eprintln!("failed to check the new version: {}", e);
-                    return false;
+                    return Err(e);
                 }
             }
         }
+    }
+
+    pub(super) fn recover_failed_update() -> ! {
+        if !restore_previous_copy(true) {
+            show_error("A atualização do JrTechDesk falhou e a versão anterior não pôde ser restaurada.\n\nBaixe o JrTechDesk de novo pelo site oficial.");
+        }
+        std::process::exit(1);
     }
 
     pub(super) fn has_previous_copy() -> bool {
