@@ -82,44 +82,158 @@ pub fn update_portable_to_verified(
     let result = update_file
         .verify_size(expected_size)
         .and_then(|_| update_file.path_str().map(|p| p.to_owned()))
-        .and_then(|new_exe| replace_portable_exe(&target, Path::new(&new_exe)));
+        .and_then(|new_exe| {
+            replace_portable_exe(&target, Path::new(&new_exe), expected_size, expected_sha256)
+        });
     update_file.cleanup();
-    result?;
+    let old = result?;
 
-    std::process::Command::new(&target)
-        .env(JRTECH_UPDATE_WAIT_PID_ENV_KEY, std::process::id().to_string())
-        .spawn()
-        .map_err(|e| anyhow!("falha ao abrir a versão nova {}: {}", target.display(), e))?;
+    launch_verified_portable_exe(&target, &old, expected_sha256)
+}
+
+fn launch_verified_portable_exe(target: &Path, old: &Path, expected_sha256: &str) -> ResultType<()> {
+    // O ReplaceFileW precisa do arquivo fechado; reconfere o caminho final e mantém
+    // a cópia sem compartilhamento de escrita/exclusão até o Windows abrir a imagem.
+    let launch = open_verified_portable_exe(target, expected_sha256).and_then(|_verified| {
+        std::process::Command::new(target)
+            .env(JRTECH_UPDATE_WAIT_PID_ENV_KEY, std::process::id().to_string())
+            .spawn()
+            .map_err(Into::into)
+    });
+    if let Err(e) = launch {
+        if let Err(restore_err) = restore_portable_exe(target, old) {
+            bail!(
+                "falha ao abrir a versão nova {}: {}; {}",
+                target.display(),
+                e,
+                restore_err
+            );
+        }
+        bail!(
+            "falha ao abrir a versão nova {}: {}; versão anterior restaurada",
+            target.display(),
+            e
+        );
+    }
     Ok(())
 }
 
-fn replace_portable_exe(target: &Path, new_exe: &Path) -> ResultType<()> {
-    let mut old = target.as_os_str().to_owned();
-    old.push(".old");
-    let old = PathBuf::from(old);
-    if old.exists() {
-        std::fs::remove_file(&old)
-            .map_err(|e| anyhow!("falha ao apagar a cópia antiga {}: {}", old.display(), e))?;
+fn portable_sibling(target: &Path, suffix: &str) -> PathBuf {
+    let mut path = target.as_os_str().to_owned();
+    path.push(suffix);
+    PathBuf::from(path)
+}
+
+/// Grava a versão nova ao lado (`.new`), confere o tamanho e só então troca com
+/// `ReplaceFileW`, que põe a nova no lugar e guarda a anterior (`.old`) numa operação só
+/// do sistema de arquivos. Retorna onde ficou a versão anterior.
+fn replace_portable_exe(
+    target: &Path,
+    new_exe: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> ResultType<PathBuf> {
+    let staged = portable_sibling(target, ".new");
+    let old = portable_sibling(target, ".old");
+    if old.try_exists()? {
+        bail!(
+            "a atualização foi recusada porque a cópia de recuperação {} ainda existe. Abra o JrTechDesk e tente atualizar de novo.",
+            old.display()
+        );
     }
-    // O .exe do packer não está em uso (ele só extrai e abre o app), então dá para renomear.
-    std::fs::rename(target, &old)
-        .map_err(|e| anyhow!("falha ao trocar {}: {}", target.display(), e))?;
-    if let Err(e) = std::fs::copy(new_exe, target) {
-        if target.exists() {
-            allow_err!(std::fs::remove_file(target));
+    if staged.exists() {
+        std::fs::remove_file(&staged)
+            .map_err(|e| anyhow!("falha ao apagar {}: {}", staged.display(), e))?;
+    }
+    let mut staged_file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .map_err(|e| anyhow!("falha ao criar {}: {}", staged.display(), e))?;
+    let copied = (|| -> std::io::Result<u64> {
+        let mut source = std::fs::File::open(new_exe)?;
+        let copied = std::io::copy(&mut source, &mut staged_file)?;
+        if copied == expected_size {
+            staged_file.sync_all()?;
         }
-        if let Err(rollback) = std::fs::rename(&old, target) {
-            log::warn!("Falha ao restaurar {}: {}", target.display(), rollback);
+        Ok(copied)
+    })();
+    drop(staged_file);
+    match copied {
+        Ok(copied) if copied == expected_size => {}
+        Ok(copied) => {
+            allow_err!(std::fs::remove_file(&staged));
             bail!(
-                "falha ao gravar a versão nova em {}: {}; a versão anterior ficou em {}",
-                target.display(),
-                e,
-                old.display()
+                "a versão nova ficou com {} bytes em {}, esperado {}",
+                copied,
+                staged.display(),
+                expected_size
             );
         }
-        bail!("falha ao gravar a versão nova em {}: {}", target.display(), e);
+        Err(e) => {
+            allow_err!(std::fs::remove_file(&staged));
+            bail!("falha ao gravar a versão nova em {}: {}", staged.display(), e);
+        }
     }
-    Ok(())
+    // Confere o SHA-256 da cópia ao lado antes da troca, com a escrita bloqueada.
+    if let Err(e) = open_verified_portable_exe(&staged, expected_sha256) {
+        allow_err!(std::fs::remove_file(&staged));
+        return Err(e);
+    }
+    // O .exe do packer não está em uso (ele só extrai e abre o app), então dá para trocar.
+    if let Err(e) = swap_portable_exe(target, &staged, &old) {
+        allow_err!(std::fs::remove_file(&staged));
+        // O ReplaceFileW pode falhar depois de já ter movido a versão anterior para .old.
+        if !target.exists() && old.exists() {
+            if let Err(restore_err) = restore_portable_exe(target, &old) {
+                bail!(
+                    "falha ao trocar {}: {}; {}",
+                    target.display(),
+                    e,
+                    restore_err
+                );
+            }
+        }
+        bail!("falha ao pôr a versão nova em {}: {}", target.display(), e);
+    }
+    Ok(old)
+}
+
+fn open_verified_portable_exe(path: &Path, expected_sha256: &str) -> ResultType<std::fs::File> {
+    let mut file = file::open_update_file_for_verification(path)?;
+    crate::update_hash::verify_sha256_reader(&mut file, expected_sha256)
+        .map_err(|e| anyhow!("a cópia {} não confere: {:?}", path.display(), e))?;
+    Ok(file)
+}
+
+fn swap_portable_exe(target: &Path, staged: &Path, old: &Path) -> ResultType<()> {
+    use windows::{
+        core::HSTRING,
+        Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS},
+    };
+
+    unsafe {
+        ReplaceFileW(
+            &HSTRING::from(target),
+            &HSTRING::from(staged),
+            &HSTRING::from(old),
+            REPLACE_FILE_FLAGS(0),
+            None,
+            None,
+        )
+    }
+    .map_err(|err| anyhow!("{}", err))
+}
+
+fn restore_portable_exe(target: &Path, old: &Path) -> ResultType<()> {
+    std::fs::rename(old, target).map_err(|e| {
+        anyhow!(
+            "falha ao restaurar {} a partir de {}: {}",
+            target.display(),
+            old.display(),
+            e
+        )
+    })
 }
 
 fn launch_verified_update(
@@ -269,4 +383,92 @@ fn schedule_file_removal_on_reboot(path: &Path) -> ResultType<()> {
         )
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_portable_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "jrtechdesk-portable-{}-{}",
+            std::process::id(),
+            hbb_common::rand::random::<u64>()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn portable_update_keeps_an_existing_recovery_copy() {
+        let dir = temp_portable_dir();
+        let target = dir.join("current.exe");
+        let old = portable_sibling(&target, ".old");
+        let new = dir.join("update.exe");
+        std::fs::write(&target, b"current").unwrap();
+        std::fs::write(&old, b"previous").unwrap();
+        std::fs::write(&new, b"rustdesk").unwrap();
+
+        let result = replace_portable_exe(
+            &target,
+            &new,
+            8,
+            "304ca1638c5effa6832e0e15b958a8f74847efe4df9c3f3187216e921c168fed",
+        );
+        let current_bytes = std::fs::read(&target);
+        let recovery_bytes = std::fs::read(&old);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("cópia de recuperação"));
+        assert_eq!(current_bytes.unwrap(), b"current");
+        assert_eq!(recovery_bytes.unwrap(), b"previous");
+    }
+
+    #[test]
+    fn portable_launch_failure_restores_the_previous_executable() {
+        let dir = temp_portable_dir();
+        let target = dir.join("current.exe");
+        let old = portable_sibling(&target, ".old");
+        // Hash correto, mas não é uma imagem executável do Windows.
+        std::fs::write(&target, b"rustdesk").unwrap();
+        std::fs::write(&old, b"previous").unwrap();
+
+        let error = launch_verified_portable_exe(
+            &target,
+            &old,
+            "304ca1638c5effa6832e0e15b958a8f74847efe4df9c3f3187216e921c168fed",
+        )
+        .unwrap_err();
+        let restored = std::fs::read(&target).unwrap();
+        assert!(!old.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert!(error.to_string().contains("versão anterior restaurada"));
+        assert_eq!(restored, b"previous");
+    }
+
+    #[test]
+    fn portable_launch_rejects_a_mismatched_final_hash() {
+        let dir = temp_portable_dir();
+        let target = dir.join("current.exe");
+        let old = portable_sibling(&target, ".old");
+        std::fs::write(&target, b"changed").unwrap();
+        std::fs::write(&old, b"previous").unwrap();
+
+        let error = launch_verified_portable_exe(
+            &target,
+            &old,
+            "304ca1638c5effa6832e0e15b958a8f74847efe4df9c3f3187216e921c168fed",
+        )
+        .unwrap_err();
+        let restored = std::fs::read(&target).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert!(error.to_string().contains("não confere"));
+        assert_eq!(restored, b"previous");
+    }
+
 }

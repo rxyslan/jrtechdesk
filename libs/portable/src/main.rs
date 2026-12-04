@@ -31,6 +31,28 @@ const JRTECH_UPDATE_WAIT_PID_ENV_KEY: &str = "JRTECH_UPDATE_WAIT_PID";
 #[cfg(windows)]
 const SET_FOREGROUND_WINDOW_ENV_KEY: &str = "SET_FOREGROUND_WINDOW";
 
+// Keep in sync with kJrTechStartupFailure in flutter/windows/runner/main.cpp.
+#[cfg(any(windows, test))]
+const JRTECH_STARTUP_FAILURE: u32 = 0x5253_000D;
+
+#[cfg(any(windows, test))]
+fn startup_exit_requires_rollback(code: u32) -> bool {
+    matches!(
+        code,
+        JRTECH_STARTUP_FAILURE
+            | 0xC000_0005 // STATUS_ACCESS_VIOLATION
+            | 0xC000_001D // STATUS_ILLEGAL_INSTRUCTION
+            | 0xC000_007B // STATUS_INVALID_IMAGE_FORMAT
+            | 0xC000_0094 // STATUS_INTEGER_DIVIDE_BY_ZERO
+            | 0xC000_00FD // STATUS_STACK_OVERFLOW
+            | 0xC000_0135 // STATUS_DLL_NOT_FOUND
+            | 0xC000_0139 // STATUS_ENTRYPOINT_NOT_FOUND
+            | 0xC000_0142 // STATUS_DLL_INIT_FAILED
+            | 0xC000_0409 // STATUS_STACK_BUFFER_OVERRUN
+            | 0xC000_0602 // STATUS_FAIL_FAST_EXCEPTION
+    )
+}
+
 // The extraction directory follows whatever executable the payload asks for, so a
 // custom client gets its own directory instead of sharing RustDesk's. Falls back to
 // APP_PREFIX when no package is injected, which keeps stock builds unchanged.
@@ -191,7 +213,11 @@ fn setup(
     let mut metadata_paths = reader.package_paths.clone();
     metadata_paths.extend(remove_dropped_package_files(&dir, &reader.package_paths));
     for file in reader.files.iter() {
-        file.write_to_file(&dir);
+        if let Err(e) = file.write_to_file(&dir) {
+            // Extração incompleta: não abre um app com arquivos misturados.
+            eprintln!("failed to extract into {}: {}", dir.display(), e);
+            return None;
+        }
     }
     write_meta(&dir, ts, &metadata_paths);
     #[cfg(windows)]
@@ -235,7 +261,7 @@ fn is_windows_7() -> bool {
     false
 }
 
-fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
+fn execute(path: PathBuf, args: Vec<String>, _ui: bool) -> Option<std::process::Child> {
     println!("executing {}", path.display());
     // setup env
     let exe = std::env::current_exe().unwrap_or_default();
@@ -269,7 +295,7 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
 
     #[cfg(windows)]
     if _ui {
-        match _child {
+        match &_child {
             Ok(child) => unsafe {
                 winapi::um::winuser::AllowSetForegroundWindow(child.id() as u32);
             },
@@ -278,6 +304,7 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
             }
         }
     }
+    _child.ok()
 }
 
 fn main() -> Result<(), String> {
@@ -306,32 +333,93 @@ fn main() -> Result<(), String> {
     }
 
     let mut ui = false;
-    let reader = BinaryReader::new()?;
+    // JrTechDesk: aberto pela versão antiga depois de ela trocar o .exe (ver
+    // src/platform/windows/verified_update.rs). Se ler o pacote, extrair ou abrir o app
+    // falhar, a cópia anterior (.old) volta para o lugar. Ela só é apagada se o app ainda
+    // estiver rodando depois de alguns segundos. Uma falha conhecida nesse intervalo restaura.
+    #[cfg(windows)]
+    let updating = std::env::var_os(JRTECH_UPDATE_WAIT_PID_ENV_KEY).is_some();
+    #[cfg(windows)]
+    let silent = args.contains(&"--silent-install".to_owned());
+    let reader = match BinaryReader::new() {
+        Ok(reader) => reader,
+        Err(e) => {
+            #[cfg(windows)]
+            if updating && win::restore_previous_copy(true) {
+                std::process::exit(1);
+            } else if !silent {
+                win::show_error("O JrTechDesk não conseguiu ler o próprio pacote.\n\nBaixe o JrTechDesk de novo pelo site oficial.");
+            }
+            return Err(e);
+        }
+    };
     // JrTechDesk: aberto pela versão antiga depois de se atualizar. Espera ela fechar
     // antes de extrair, senão os arquivos dela ainda estão em uso.
     #[cfg(windows)]
     if let Some(dir) = dirs::data_local_dir() {
         if !win::wait_for_previous_instance(&dir.join(app_dir_name(&reader.exe)).join(&reader.exe)) {
-            // Extrair agora abriria a versão antiga ou uma mistura das duas. O exe novo já
-            // está no lugar, então basta abrir de novo depois que a versão antiga fechar.
-            win::show_error("A versão anterior do JrTechDesk ainda está aberta e a atualização não pôde terminar.\n\nFeche o JrTechDesk e abra este arquivo de novo.");
+            // Extrair agora abriria a versão antiga ou uma mistura das duas. Põe a versão
+            // anterior de volta no lugar (sem abrir: ela ainda está rodando); a atualização
+            // pode ser feita de novo depois.
+            if win::restore_previous_copy(false) {
+                win::show_error("A versão anterior do JrTechDesk ainda estava aberta, então a atualização não foi feita e a versão anterior foi mantida.\n\nFeche o JrTechDesk e atualize de novo.");
+            } else {
+                win::show_error("A versão anterior do JrTechDesk ainda está aberta e a atualização não pôde terminar.\n\nFeche o JrTechDesk e abra este arquivo de novo.");
+            }
             std::process::exit(1);
         }
     }
-    if let Some(exe) = setup(
+    let setup_result = setup(
         reader,
         None,
         click_setup || args.contains(&"--silent-install".to_owned()),
         &args,
         &mut ui,
-    ) {
+    );
+    let extracted = setup_result.is_some();
+    let child = if let Some(exe) = setup_result {
         if click_setup {
             args = vec!["--install".to_owned()];
         } else if quick_support {
             args = vec!["--quick_support".to_owned()];
         }
-        execute(exe, args, ui);
+        execute(exe, args, ui)
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    if updating {
+        match child {
+            Some(child) => match win::check_startup(child) {
+                Ok(None) => win::remove_previous_copy(),
+                Ok(Some(status))
+                    if status
+                        .code()
+                        .is_some_and(|code| startup_exit_requires_rollback(code as u32)) =>
+                {
+                    win::recover_failed_update();
+                }
+                // O runner também pode sair com código genérico quando outra janela já está
+                // aberta. Nesses casos ou se o estado for desconhecido, preserva o .old.
+                Ok(Some(_)) | Err(_) => {}
+            },
+            None => win::recover_failed_update(),
+        }
+    } else if !extracted {
+        if !silent {
+            win::show_error("O JrTechDesk não conseguiu preparar os próprios arquivos.\n\nFeche o JrTechDesk que estiver aberto e abra este arquivo de novo.");
+        }
+        std::process::exit(1);
+    } else if let Some(child) = child {
+        // Abriu normalmente e continua rodando: sobras de uma atualização anterior podem sair.
+        // Só depois da mesma espera da atualização, para não perder a cópia anterior se esta
+        // versão cair logo ao abrir.
+        if win::has_previous_copy() && matches!(win::check_startup(child), Ok(None)) {
+            win::remove_previous_copy();
+        }
     }
+    #[cfg(not(windows))]
+    let _ = (extracted, child);
     Ok(())
 }
 
@@ -409,16 +497,94 @@ mod win {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
         }
-        // Cópia antiga que a atualização deixou ao lado deste .exe.
-        if let Ok(exe) = std::env::current_exe() {
-            let mut old = exe.into_os_string();
-            old.push(".old");
-            let old = Path::new(&old);
-            if old.exists() {
-                if let Err(e) = fs::remove_file(old) {
-                    eprintln!("failed to remove {}: {}", old.display(), e);
+        true
+    }
+
+    fn sibling(exe: &Path, suffix: &str) -> std::path::PathBuf {
+        let mut path = exe.as_os_str().to_owned();
+        path.push(suffix);
+        path.into()
+    }
+
+    /// Retorna o status de saída, ou None se o app continuar rodando após a espera.
+    pub(super) fn check_startup(
+        mut child: std::process::Child,
+    ) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match child.try_wait() {
+                Ok(None) if std::time::Instant::now() >= deadline => return Ok(None),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(250)),
+                Ok(Some(status)) => {
+                    eprintln!("new version exited early: {}", status);
+                    return Ok(Some(status));
+                }
+                Err(e) => {
+                    eprintln!("failed to check the new version: {}", e);
+                    return Err(e);
                 }
             }
+        }
+    }
+
+    pub(super) fn recover_failed_update() -> ! {
+        if !restore_previous_copy(true) {
+            show_error("A atualização do JrTechDesk falhou e a versão anterior não pôde ser restaurada.\n\nBaixe o JrTechDesk de novo pelo site oficial.");
+        }
+        std::process::exit(1);
+    }
+
+    pub(super) fn has_previous_copy() -> bool {
+        std::env::current_exe().is_ok_and(|exe| {
+            sibling(&exe, ".old").exists() || sibling(&exe, ".falhou").exists()
+        })
+    }
+
+    /// A versão nova extraiu e abriu: a cópia anterior não é mais necessária.
+    pub(super) fn remove_previous_copy() {
+        if let Ok(exe) = std::env::current_exe() {
+            for leftover in [sibling(&exe, ".old"), sibling(&exe, ".falhou")] {
+                if leftover.exists() {
+                    if let Err(e) = fs::remove_file(&leftover) {
+                        eprintln!("failed to remove {}: {}", leftover.display(), e);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A versão nova não conseguiu ler, extrair ou abrir: põe a anterior de volta no lugar
+    /// e, com `start`, avisa e a abre. Retorna `false` se não havia cópia anterior ou a troca
+    /// falhou.
+    pub(super) fn restore_previous_copy(start: bool) -> bool {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let old = sibling(&exe, ".old");
+        if !old.is_file() {
+            return false;
+        }
+        // Um .exe em uso pode ser renomeado, não apagado.
+        let failed = sibling(&exe, ".falhou");
+        let _ = fs::remove_file(&failed);
+        if let Err(e) = fs::rename(&exe, &failed) {
+            eprintln!("failed to move {} aside: {}", exe.display(), e);
+            return false;
+        }
+        if let Err(e) = fs::rename(&old, &exe) {
+            eprintln!("failed to restore {}: {}", old.display(), e);
+            let _ = fs::rename(&failed, &exe);
+            return false;
+        }
+        if !start {
+            return true;
+        }
+        show_error("A atualização do JrTechDesk não pôde terminar. A versão anterior foi restaurada e será aberta agora.");
+        if let Err(e) = Command::new(&exe)
+            .env_remove(super::JRTECH_UPDATE_WAIT_PID_ENV_KEY)
+            .spawn()
+        {
+            eprintln!("failed to start the previous version: {}", e);
         }
         true
     }
@@ -470,6 +636,16 @@ mod win {
 #[cfg(test)]
 mod meta_tests {
     use super::*;
+
+    #[test]
+    fn startup_exit_distinguishes_failure_from_normal_or_ambiguous_exit() {
+        for code in [JRTECH_STARTUP_FAILURE, 0xC000_0005, 0xC000_0135, 0xC000_0409] {
+            assert!(startup_exit_requires_rollback(code), "{code:#010x}");
+        }
+        for code in [0, 1, 1223, 0xC000_013A, 0x8007_04C7] {
+            assert!(!startup_exit_requires_rollback(code), "{code:#010x}");
+        }
+    }
 
     #[test]
     fn resolve_within_rejects_paths_that_escape() {
