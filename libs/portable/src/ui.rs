@@ -224,6 +224,9 @@ mod basic_app_ui {
 }
 
 fn ui() -> Result<(), nwg::NwgError> {
+    if CLOSE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     nwg::init()?;
     let app = BasicApp::build_ui(Default::default())?;
     app.load_gif()?;

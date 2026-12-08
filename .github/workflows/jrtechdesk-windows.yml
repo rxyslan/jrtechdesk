@@ -419,8 +419,8 @@ jobs:
           mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.exe
 
       - name: Run the packer tests
-        # Needs the data.bin and app_metadata.toml the step above generated. Its Windows
-        # tests (update swap and rollback) run nowhere else.
+        # The packer tests need the data.bin and app_metadata.toml the step above
+        # generated; they run in no other CI.
         if: ${{ env.UPLOAD_ARTIFACT == 'true' && inputs.run-tests && matrix.job.arch == 'x86_64' }}
         shell: bash
         run: cargo test --locked --release -p rustdesk-portable-packer

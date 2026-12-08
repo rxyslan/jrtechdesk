@@ -667,9 +667,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Downloading {}", "Baixando {}"),
         ("{} Update", "Atualização do {}"),
         ("{}-to-update-tip", "{} será fechado agora para instalar a nova versão."),
-        ("download-new-version-failed-tip", "Falha no download. Você pode tentar novamente ou clicar em \"Baixar\" para baixar a versão nova e atualizar manualmente."),
+        ("download-new-version-failed-tip", "Falha no download. Você pode tentar novamente ou clicar em \"Baixar\" e atualizar manualmente."),
         ("Auto update", "Atualização automática"),
-        ("update-failed-check-msi-tip", "Falha na verificação do método de instalação. Clique em \"Baixar\" para baixar a versão nova e atualizar manualmente."),
+        ("update-failed-check-msi-tip", "Falha na verificação do método de instalação. Clique em \"Baixar\" e atualize manualmente."),
         ("websocket_tip", "Usando WebSocket, apenas conexões via relay são suportadas."),
         ("Use WebSocket", "Usar WebSocket"),
         ("Trackpad speed", "Velocidade do trackpad"),
@@ -828,7 +828,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Forever", "Para sempre"),
         ("Failed to update to new version", "Não foi possível atualizar para a versão nova"),
         ("Failed to verify update metadata", "Não foi possível conferir os dados da atualização"),
-        ("Failed to resolve downloaded update file path", "Não foi possível encontrar o arquivo da atualização baixado"),
-        ("Invalid UTF-8 path for downloaded update file", "O caminho do arquivo da atualização baixado é inválido"),
+        ("Failed to resolve downloaded update file path", "Não foi possível encontrar o arquivo baixado da atualização"),
+        ("Invalid UTF-8 path for downloaded update file", "O caminho do arquivo baixado da atualização é inválido"),
     ].iter().cloned().collect();
 }

@@ -2820,7 +2820,7 @@ pub fn main_get_common(key: String) -> String {
             {
                 return match verified_update_artifact_for_release_page_url(release_page_url) {
                     Ok(artifact) => artifact.url,
-                    Err(e) => format!("error:{}", e),
+                    Err(e) => format!("error:Failed to verify update metadata: {}", e),
                 };
             }
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
