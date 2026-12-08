@@ -826,5 +826,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("install-directory-not-empty-tip", "Избраната папка не е празна. Инсталацията може да изтрие съществуващите данни. Препоръчително е да изберете друга папка."),
         ("Request approval", "Поискай одобрение"),
         ("Forever", "Завинаги"),
+        ("Failed to update to new version", ""),
+        ("Failed to verify update metadata", ""),
+        ("Failed to resolve downloaded update file path", ""),
+        ("Invalid UTF-8 path for downloaded update file", ""),
     ].iter().cloned().collect();
 }

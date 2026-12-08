@@ -826,5 +826,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("install-directory-not-empty-tip", "Den valda mappen är inte tom. Installationen kan radera befintliga data. Överväg att välja en annan mapp."),
         ("Request approval", "Begär godkännande"),
         ("Forever", "För alltid"),
+        ("Failed to update to new version", ""),
+        ("Failed to verify update metadata", ""),
+        ("Failed to resolve downloaded update file path", ""),
+        ("Invalid UTF-8 path for downloaded update file", ""),
     ].iter().cloned().collect();
 }

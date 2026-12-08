@@ -826,5 +826,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("install-directory-not-empty-tip", "A kiválasztott mappa nem üres. A telepítés törölheti a meglévő adatokat. Fontolja meg egy másik mappa kiválasztását."),
         ("Request approval", "Jóváhagyás kérése"),
         ("Forever", "Örökre"),
+        ("Failed to update to new version", ""),
+        ("Failed to verify update metadata", ""),
+        ("Failed to resolve downloaded update file path", ""),
+        ("Invalid UTF-8 path for downloaded update file", ""),
     ].iter().cloned().collect();
 }

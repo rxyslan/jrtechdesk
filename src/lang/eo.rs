@@ -826,5 +826,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("install-directory-not-empty-tip", "La elektita dosierujo ne estas malplena. La instalado povas forigi ekzistantajn datumojn. Konsideru elekti alian dosierujon."),
         ("Request approval", "Peti aprobon"),
         ("Forever", "Por ĉiam"),
+        ("Failed to update to new version", ""),
+        ("Failed to verify update metadata", ""),
+        ("Failed to resolve downloaded update file path", ""),
+        ("Invalid UTF-8 path for downloaded update file", ""),
     ].iter().cloned().collect();
 }

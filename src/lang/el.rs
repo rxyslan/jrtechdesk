@@ -826,5 +826,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("install-directory-not-empty-tip", "Ο επιλεγμένος φάκελος δεν είναι κενός. Η εγκατάσταση ενδέχεται να διαγράψει υπάρχοντα δεδομένα. Εξετάστε το ενδεχόμενο να επιλέξετε διαφορετικό φάκελο."),
         ("Request approval", "Αίτημα έγκρισης"),
         ("Forever", "Για πάντα"),
+        ("Failed to update to new version", ""),
+        ("Failed to verify update metadata", ""),
+        ("Failed to resolve downloaded update file path", ""),
+        ("Invalid UTF-8 path for downloaded update file", ""),
     ].iter().cloned().collect();
 }

@@ -418,6 +418,13 @@ jobs:
           mkdir -p ./SignOutput
           mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.exe
 
+      - name: Run the packer tests
+        # Needs the data.bin and app_metadata.toml the step above generated. Its Windows
+        # tests (update swap and rollback) run nowhere else.
+        if: ${{ env.UPLOAD_ARTIFACT == 'true' && inputs.run-tests && matrix.job.arch == 'x86_64' }}
+        shell: bash
+        run: cargo test --locked --release -p rustdesk-portable-packer
+
       - name: Upload JrTechDesk installer (unsigned)
         if: env.UPLOAD_ARTIFACT == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

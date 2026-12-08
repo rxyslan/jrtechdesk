@@ -2945,7 +2945,7 @@ pub fn main_set_common(_key: String, _value: String) {
                     }
                     Err(e) => HashMap::from([
                         ("name", event_key),
-                        ("error", format!("Failed to verify update metadata, {}", e)),
+                        ("error", format!("Failed to verify update metadata: {}", e)),
                     ]),
                 };
             let _res = flutter::push_global_event(
@@ -2957,7 +2957,7 @@ pub fn main_set_common(_key: String, _value: String) {
             {
                 Ok(artifact) => artifact,
                 Err(e) => {
-                    let error = format!("Failed to verify update metadata, {}", e);
+                    let error = format!("Failed to verify update metadata: {}", e);
                     log::error!("{}", error);
                     push_update_me_error(error);
                     return;
@@ -3020,7 +3020,7 @@ pub fn main_set_common(_key: String, _value: String) {
                     }
                 }
                 Err(e) => {
-                    let error = format!("Failed to update to new version, {}", e);
+                    let error = format!("Failed to update to new version: {}", e);
                     log::error!("{}", error);
                     push_update_me_error(error);
                 }
