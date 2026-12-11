@@ -216,6 +216,26 @@ jobs:
               arquivos: $a}' > PROVENIENCIA.json
           cat PROVENIENCIA.json
 
+      - name: Conferir a assinatura dos .exe
+        # Ligar a variável JRTECH_EXIGIR_ASSINATURA=true quando o certificado existir:
+        # a partir daí nenhum .exe sem a assinatura da Jrtech vira release.
+        if: vars.JRTECH_EXIGIR_ASSINATURA == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq osslsigncode >/dev/null
+          for f in out/JrTechDesk-completo.exe out/JrTechDesk-suporte.exe; do
+            # Sem a cadeia completa o verify pode terminar com erro; o que importa aqui
+            # é haver assinatura Authenticode e o editor ser a Jrtech.
+            info="$(osslsigncode verify -in "$f" 2>&1 || true)"
+            if ! grep -q "Signer's certificate" <<<"$info" || ! grep -A6 "Signer's certificate" <<<"$info" | grep -qi "jrtech"; then
+              echo "::error::$f não está assinado pela Jrtech (rode a build Windows com assinar=true)"
+              echo "$info"
+              exit 1
+            fi
+            echo "$f: assinado pela Jrtech"
+          done
+
       - name: Criar o rascunho da release
         shell: bash
         run: |
