@@ -1,6 +1,7 @@
 use native_windows_gui as nwg;
 use nwg::NativeUi;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const GIF_DATA: &[u8] = include_bytes!("./res/spin.gif");
 const LABEL_DATA: &[u8] = include_bytes!("./res/label.png");
@@ -8,6 +9,9 @@ const GIF_SIZE: i32 = 32;
 const BG_COLOR: [u8; 3] = [90, 90, 120];
 const BORDER_COLOR: [u8; 3] = [40, 40, 40];
 const GIF_DELAY: u64 = 30;
+
+// Pedido para fechar a janela de espera (ela roda na própria thread).
+static CLOSE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 pub struct BasicApp {
@@ -175,6 +179,11 @@ mod basic_app_ui {
                             evt_ui.exit();
                         }
                         Event::OnTimerTick => {
+                            if CLOSE.load(Ordering::SeqCst) {
+                                evt_ui.window.set_visible(false);
+                                evt_ui.exit();
+                                return;
+                            }
                             if let Err(e) = evt_ui.update_gif() {
                                 eprintln!("{:?}", e);
                             }
@@ -215,6 +224,9 @@ mod basic_app_ui {
 }
 
 fn ui() -> Result<(), nwg::NwgError> {
+    if CLOSE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     nwg::init()?;
     let app = BasicApp::build_ui(Default::default())?;
     app.load_gif()?;
@@ -229,4 +241,9 @@ pub fn setup() {
             eprintln!("{:?}", e);
         }
     });
+}
+
+/// Esconde a janela de espera, para ela não ficar por cima de uma mensagem de erro.
+pub fn close() {
+    CLOSE.store(true, Ordering::SeqCst);
 }

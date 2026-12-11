@@ -591,6 +591,7 @@ mod win {
 
     pub(super) fn show_error(text: &str) {
         use std::os::windows::ffi::OsStrExt;
+        super::ui::close();
         let wide = |s: &str| {
             std::ffi::OsStr::new(s)
                 .encode_wide()
