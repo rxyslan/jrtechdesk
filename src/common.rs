@@ -2632,11 +2632,12 @@ fn apply_jrtech_defaults() {
     let mut overrides = serde_json::json!({
         "custom-rendezvous-server": config::RENDEZVOUS_SERVERS[0],
         "relay-server": config::RENDEZVOUS_SERVERS[0],
-        "api-server": "https://api.desbloqueiorepidclass.com.br",
+        "register-device": "N",
         "key": config::RS_PUB_KEY,
         // A atualização é opcional: o app avisa na tela inicial e o usuário decide
         // quando atualizar. Nunca instala sozinho.
         "allow-auto-update": "N",
+        "hide-network-settings": "Y",
         "hide-server-settings": "Y",
         "hide-proxy-settings": "Y",
         "hide-websocket-settings": "Y",
@@ -2648,7 +2649,6 @@ fn apply_jrtech_defaults() {
         overrides["theme"] = "dark".into();
         // Técnico com todas as permissões; vence qualquer access-mode salvo.
         overrides["access-mode"] = "full".into();
-        overrides["register-device"] = "N".into();
         // Sem acesso direto por IP (pula o handshake criptografado) nem resposta à busca na
         // rede local (ID, MAC, nome e usuário), mesmo com uma configuração antiga salva.
         overrides["direct-server"] = "N".into();
@@ -2662,14 +2662,15 @@ fn apply_jrtech_defaults() {
         &buildin_settings,
         true,
     );
+    let mut hard = config::HARD_SETTINGS.write().unwrap();
+    for k in ["disable-account", "disable-ab"] {
+        hard.insert(k.to_owned(), "Y".to_owned());
+    }
     if suporte {
-        let mut hard = config::HARD_SETTINGS.write().unwrap();
         hard.insert("conn-type".to_owned(), "incoming".to_owned());
         for k in [
             "disable-installation",
             "disable-settings",
-            "disable-ab",
-            "disable-account",
             "disable-tcp-listen",
         ] {
             hard.insert(k.to_owned(), "Y".to_owned());

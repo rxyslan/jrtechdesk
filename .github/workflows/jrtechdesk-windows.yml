@@ -315,6 +315,11 @@ jobs:
           Expand-Archive printer_driver_adapter.zip -DestinationPath .
           mv -Force .\printer_driver_adapter.dll ./rustdesk
 
+      - name: Test the connection card layout
+        if: ${{ inputs.run-tests && matrix.job.arch == 'x86_64' }}
+        working-directory: flutter
+        run: flutter test --no-pub test/connection_page_title_test.dart
+
       - name: Run the Rust tests
         # x86_64 only: the tests are the same code on arm64, and that runner is the slow one.
         if: ${{ inputs.run-tests && matrix.job.arch == 'x86_64' }}
